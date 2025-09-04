@@ -250,7 +250,7 @@ resource "aws_security_group" "prometheus-sg" {
 resource "aws_instance" "server-backend" {
   ami                    = "ami-045a8ab02aadf4f88" 
   instance_type          = "t2.micro"
-  key_name               = "paire_cle_aws"
+  key_name               = local.key_name
 
   vpc_security_group_ids = [aws_security_group.application-sg.id]
 
@@ -270,7 +270,7 @@ resource "aws_instance" "server-backend" {
 resource "aws_instance" "server-frontend" {
   ami                    = "ami-045a8ab02aadf4f88" 
   instance_type          = "t2.micro"
-  key_name               = "paire_cle_aws"
+  key_name               = local.key_name
 
   vpc_security_group_ids = [aws_security_group.application-sg.id]
 
@@ -290,7 +290,7 @@ resource "aws_instance" "server-frontend" {
 resource "aws_instance" "server-prometheus" {
   ami = "ami-045a8ab02aadf4f88"
   instance_type = "t2.micro"
-  key_name      = "paire_cle_aws"
+  key_name      = local.key_name
   monitoring    = true
 
   vpc_security_group_ids      = [aws_security_group.prometheus-sg.id]
@@ -312,7 +312,7 @@ resource "aws_instance" "server-prometheus" {
 resource "aws_instance" "server-grafana" {
   ami = "ami-045a8ab02aadf4f88"
   instance_type = "t2.micro"
-  key_name      = "paire_cle_aws"
+  key_name      = local.key_name
   monitoring    = true
 
   vpc_security_group_ids      = [aws_security_group.grafana-sg.id]
@@ -331,19 +331,19 @@ resource "aws_instance" "server-grafana" {
 
 resource "local_file" "ansible_inventory" {
   content = templatefile("${path.module}/inventory.tpl", {
-    server-backend_ip  = aws_instance.server-backend.public_ip,
-    server-frontend_ip = aws_instance.server-frontend.public_ip,
-    server-prometheus_ip = aws_instance.server-prometheus.public_ip,
-    server-grafana_ip = aws_instance.server-grafana.public_ip
-
+    server_backend_ip   = aws_instance.server-backend.public_ip
+    server_frontend_ip  = aws_instance.server-frontend.public_ip
+    server_prometheus_ip = aws_instance.server-prometheus.public_ip
+    server_grafana_ip   = aws_instance.server-grafana.public_ip
   })
   filename = "${path.module}/inventory.yml"
 }
 
+
 resource "null_resource" "run_ansible" {
   provisioner "local-exec" {
-    command = "sleep 40 && ansible-playbook -i ${path.module}/inventory.yml --private-key ${local.private_key_path} application-playbook.yml"
-  }
+  command = "sleep 40 && ansible-playbook -i ${path.module}/inventory.yml --private-key ${local.private_key_path} application-playbook.yml"
+}
 
   depends_on = [aws_instance.server-backend, aws_instance.server-frontend, aws_instance.server-prometheus, aws_instance.server-grafana]
 }

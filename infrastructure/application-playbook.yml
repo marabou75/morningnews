@@ -1,16 +1,45 @@
----
 - hosts: backend:frontend
   become: yes
-  vars:
-    terraform_version: "1.5.0"
-
   tasks:
+    # 0) Nettoyage des anciennes entrées Docker AVANT tout apt update
+    - name: Remove legacy Docker APT list files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/apt/sources.list.d/docker.list
+        - /etc/apt/sources.list.d/docker.list.save
+        - /etc/apt/sources.list.d/docker-ce.list
+        - /etc/apt/sources.list.d/docker-ce.list.save
+
+    - name: Remove any docker lines from /etc/apt/sources.list
+      ansible.builtin.replace:
+        path: /etc/apt/sources.list
+        regexp: '^.*download\.docker\.com.*$'
+        replace: ''
+      ignore_errors: yes  # au cas où le fichier n'existe pas
+
+    - name: Remove legacy Docker keyring under /usr/share
+      ansible.builtin.file:
+        path: /usr/share/keyrings/docker.gpg
+        state: absent
+
+    - name: Remove any pre-existing /etc/apt/keyrings/docker key files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/apt/keyrings/docker.gpg
+        - /etc/apt/keyrings/docker.asc
+      ignore_errors: yes
+
+    # 1) Mise à jour de base (maintenant qu'on a nettoyé)
     - name: Mettre à jour le cache APT
-      apt:
+      ansible.builtin.apt:
         update_cache: yes
 
     - name: Installer les dépendances nécessaires
-      apt:
+      ansible.builtin.apt:
         name:
           - apt-transport-https
           - ca-certificates
@@ -21,37 +50,55 @@
           - gnupg
         state: present
 
-    #- name: Installer Java
-    #  apt:
-    #    name: openjdk-17-jdk
-    #    state: present
+    # 2) Préparer le dépôt Docker (cléring moderne + dépôt signé)
+    - name: Ensure keyrings directory
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
 
-    - name: Mettre à jour le cache des paquets
-      apt:
-        update_cache: yes
+    - name: Download Docker GPG key (ASCII)
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        mode: "0644"
+        force: true
 
-
-    - name: Ajouter la clé GPG officielle de Docker
-      shell: |
-        curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor -o /usr/share/keyrings/docker.gpg
+    - name: Dearmor Docker key
+      ansible.builtin.command:
+        argv:
+          - gpg
+          - --dearmor
+          - -o
+          - /etc/apt/keyrings/docker.gpg
+          - /etc/apt/keyrings/docker.asc
       args:
-        executable: /bin/bash
+        creates: /etc/apt/keyrings/docker.gpg
 
-    - name: Ajouter le dépôt Docker
-      shell: |
-        echo "deb [arch=amd64 signed-by=/usr/share/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
-      args:
-        executable: /bin/bash
+    - name: Set permissions on keyring
+      ansible.builtin.file:
+        path: /etc/apt/keyrings/docker.gpg
+        mode: "0644"
+
+    - name: Add Docker apt repository
+      ansible.builtin.apt_repository:
+        repo: "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu {{ ansible_lsb.codename }} stable"
+        state: present
+        filename: docker
 
     - name: Mettre à jour le cache APT après ajout du dépôt Docker
-      apt:
+      ansible.builtin.apt:
         update_cache: yes
 
     - name: Installer Docker
-      apt:
-        name: docker-ce
+      ansible.builtin.apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin
         state: present
-
 
     # Installer Docker Compose
     - name: Installer Docker Compose
@@ -300,44 +347,136 @@
         state: restarted
 
 - hosts: grafana
-  become: yes  
-  
+  become: yes
   tasks:
-    - name: Mettre à jour le cache APT
-      apt:
-        update_cache: yes
+    - name: Ensure keyrings directory
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
 
-    - name: Télécharger la clé GPG pour le dépôt Grafana
-      shell: wget -q -O /tmp/grafana.gpg https://packages.grafana.com/gpg.key
+    - name: Download Grafana GPG key (ASCII)
+      ansible.builtin.get_url:
+        url: https://packages.grafana.com/gpg.key
+        dest: /etc/apt/keyrings/grafana.asc
+        mode: "0644"
+
+    - name: Dearmor Grafana key
+      ansible.builtin.command:
+        argv:
+          - gpg
+          - --dearmor
+          - -o
+          - /etc/apt/keyrings/grafana.gpg
+          - /etc/apt/keyrings/grafana.asc
       args:
-        warn: false
+        creates: /etc/apt/keyrings/grafana.gpg
 
-    - name: Ajouter la clé GPG pour le dépôt Grafana
-      apt_key:
-        file: /tmp/grafana.gpg
+    - name: Add Grafana repository
+      ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/grafana.gpg] https://packages.grafana.com/oss/deb stable main"
         state: present
+        filename: grafana
 
-    - name: Ajouter le dépôt Grafana
-      apt_repository:
-        repo: "deb https://packages.grafana.com/oss/deb stable main"
-        state: present
-
-    - name: Mettre à jour de nouveau le cache APT après l'ajout du dépôt
-      apt:
+    - name: Update apt cache
+      ansible.builtin.apt:
         update_cache: yes
 
-    - name: Installer Grafana
-      apt:
+    - name: Install Grafana
+      ansible.builtin.apt:
         name: grafana
         state: present
 
-    - name: Démarrer le service Grafana
-      systemd:
+    - name: Enable & start Grafana
+      ansible.builtin.systemd:
         name: grafana-server
-        state: started
         enabled: yes
-
-    - name: Vérifier le statut du service Grafana
-      systemd:
-        name: grafana-server
         state: started
+# Déploiement BACKEND
+- hosts: backend
+  become: yes
+  tasks:
+    - name: Créer le dossier app
+      ansible.builtin.file:
+        path: /opt/morning-news/backend
+        state: directory
+        mode: "0755"
+        recurse: yes
+
+    - name: Copier docker-compose.yml
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../docker-compose.yml"
+        dest: /opt/morning-news/docker-compose.yml
+        mode: "0644"
+
+    - name: Copier backend .env
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../backend/.env"
+        dest: /opt/morning-news/backend/.env
+        mode: "0600"
+
+    - name: Lancer le service backend
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - -f
+          - /opt/morning-news/docker-compose.yml
+          - up
+          - -d
+          - backend
+
+
+# Déploiement FRONTEND
+- hosts: frontend
+  become: yes
+  tasks:
+    - name: Créer le dossier app
+      ansible.builtin.file:
+        path: /opt/morning-news/frontend
+        state: directory
+        mode: "0755"
+        recurse: yes
+
+    - name: Copier docker-compose.yml
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../docker-compose.yml"
+        dest: /opt/morning-news/docker-compose.yml
+        mode: "0644"
+
+    - name: Copier frontend .env
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../frontend/.env"
+        dest: /opt/morning-news/frontend/.env
+        mode: "0600"
+
+    # Remplace l’IP hardcodée par l’IP publique du backend
+    - name: Mettre à jour NEXT_PUBLIC_API_URL (backend IP)
+      ansible.builtin.replace:
+        path: /opt/morning-news/docker-compose.yml
+        regexp: 'NEXT_PUBLIC_API_URL:.*$'
+        replace: '      NEXT_PUBLIC_API_URL: "http://{{ hostvars["backend"].ansible_host }}:3000"'
+    
+    - name: Créer le dossier backend côté frontend (pour satisfaire compose)
+      ansible.builtin.file:
+        path: /opt/morning-news/backend
+        state: directory
+        mode: "0755"
+
+    - name: Copier backend .env côté frontend (pour satisfaire compose)
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../backend/.env"
+        dest: /opt/morning-news/backend/.env
+        mode: "0600"
+
+    - name: Lancer le service frontend
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - -f
+          - /opt/morning-news/docker-compose.yml
+          - up
+          - -d
+          - --no-deps
+          - frontend

@@ -1,66 +1,97 @@
 pipeline {
-    agent any
+  agent any
 
-    environment {
-        // Remplacez 'paire_cle_aws' par l'ID réel de votre clé dans les Credentials Jenkins
-        SSH_KEY = credentials('ubuntu')
+  options { timestamps() }
+
+  environment {
+    // ID du token Git pour le checkout
+    GIT_CREDENTIALS_ID = 'token-git-jenkins'
+    // ID de la clé SSH pour se connecter aux serveurs
+    SSH_CRED_ID       = 'my-ssh-key'
+
+    // IPs hardcodées (court-terme)
+    BACK_HOST = '52.47.126.104'
+    FRONT_HOST = '13.36.167.76'
+
+    // Tags Docker à déployer (cohérent avec tes jobs enfant)
+    DOCKER_TAG = 'v0'
+  }
+
+  stages {
+
+    stage('Clone Repository') {
+      steps {
+        git branch: 'develop', credentialsId: env.GIT_CREDENTIALS_ID, url: 'https://github.com/radomala/morning-news.git'
+      }
     }
 
-    stages {
-
-        stage('Clone Repository') {
-            steps {
-                git branch: 'develop', credentialsId: 'token-git-jenkins', url: 'https://github.com/radomala/morning-news.git'
-            }
+    // On appelle les pipelines existants qui build & push les images
+    stage('Backend Pipeline') {
+      steps {
+        dir('backend') {
+          script {
+            // Si tes jobs enfants acceptent un paramètre DOCKER_TAG, on le passe ;
+            // sinon enlève "parameters".
+            build job: 'pipeline-preprod-backend', parameters: [
+              string(name: 'DOCKER_TAG', value: env.DOCKER_TAG)
+            ]
+          }
         }
-
-        stage('Backend Pipeline') {
-            steps {
-                dir('backend') {
-                    script {
-                        build job: 'pipeline-preprod-backend'
-                    }
-                }
-            }
-        }
-        
-        stage('Frontend Pipeline') {
-            steps {
-                dir('frontend') {
-                    script { 
-                        build job: 'pipeline-preprod-frontend'
-                    }
-                }
-            }
-        }
-        
-        stage('Deploy backend') {
-        steps {
-                script {
-                    withCredentials([sshUserPrivateKey(credentialsId: 'my-ssh-key', keyFileVariable: 'SSH_KEY_FILE', usernameVariable: 'SSH_USER')]) {
-                        sh "echo 'Using SSH key file: \$SSH_KEY_FILE'"
-                        sh "ls -l \$SSH_KEY_FILE"
-                        sh "chmod 600 \$SSH_KEY_FILE"
-                        sh "ssh -i \$SSH_KEY_FILE -o StrictHostKeyChecking=no \$SSH_USER@52.47.126.104 'sudo docker run -d --name backend -p 3000:3000 avengersa/backend:v0'"
-                    }
-                }
-            }
-        }
-        stage('Deploy Frontend') {
-            steps {
-                script {
-                    withCredentials([sshUserPrivateKey(credentialsId: 'my-ssh-key', keyFileVariable: 'SSH_KEY_FILE', usernameVariable: 'SSH_USER')]) {
-                        // Exemple de commande SSH pour déployer votre frontend
-                        sh "ssh -i \$SSH_KEY_FILE -o StrictHostKeyChecking=no \$SSH_USER@13.36.167.76 'sudo docker run -d --name frontend -p 3001:3000 avengersa/frontend:v0'"
-                    }
-                }
-            }
-        }
+      }
     }
 
-    post {
-        always {
-            sh 'rm -f temp_key.pem'
+    stage('Frontend Pipeline') {
+      steps {
+        dir('frontend') {
+          script {
+            build job: 'pipeline-preprod-frontend', parameters: [
+              string(name: 'DOCKER_TAG', value: env.DOCKER_TAG)
+              // Tu peux aussi passer NEXT_PUBLIC_API_URL si le job enfant le propose en paramètre.
+            ]
+          }
         }
+      }
     }
+
+    // Déploiement ultra simple par SSH : docker pull / rm / run
+    stage('Deploy backend') {
+      steps {
+        script {
+          withCredentials([sshUserPrivateKey(credentialsId: env.SSH_CRED_ID, keyFileVariable: 'SSH_KEY_FILE', usernameVariable: 'SSH_USER')]) {
+            sh """
+              ssh -i "$SSH_KEY_FILE" -o StrictHostKeyChecking=no "$SSH_USER@${env.BACK_HOST}" '
+                set -e
+                docker pull avengersa/backend:${DOCKER_TAG}
+                docker rm -f backend || true
+                docker run -d --name backend --restart=always -p 3000:3000 avengersa/backend:${DOCKER_TAG}
+              '
+            """
+          }
+        }
+      }
+    }
+
+    stage('Deploy frontend') {
+      steps {
+        script {
+          withCredentials([sshUserPrivateKey(credentialsId: env.SSH_CRED_ID, keyFileVariable: 'SSH_KEY_FILE', usernameVariable: 'SSH_USER')]) {
+            sh """
+              ssh -i "$SSH_KEY_FILE" -o StrictHostKeyChecking=no "$SSH_USER@${env.FRONT_HOST}" '
+                set -e
+                docker pull avengersa/frontend:${DOCKER_TAG}
+                docker rm -f frontend || true
+                docker run -d --name frontend --restart=always -p 3001:3000 avengersa/frontend:${DOCKER_TAG}
+              '
+            """
+          }
+        }
+      }
+    }
+  }
+
+  post {
+    always {
+      echo 'Pipeline terminé.'
+    }
+  }
 }

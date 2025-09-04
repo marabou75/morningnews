@@ -1,15 +1,18 @@
 all:
   hosts:
     backend:
-      ansible_host: "52.47.126.104"
+      ansible_host: "15.237.95.202"
       ansible_user: ubuntu
+      ansible_ssh_private_key_file: "/home/rose/.ssh/paire_cle_mn_aws.pem"
     frontend:
-      ansible_host: "13.36.167.76"
+      ansible_host: "13.38.25.37"
       ansible_user: ubuntu
+      ansible_ssh_private_key_file: "/home/rose/.ssh/paire_cle_mn_aws.pem"
     prometheus:
-      ansible_host: "15.236.39.109"
+      ansible_host: "35.181.7.74"
       ansible_user: ubuntu
+      ansible_ssh_private_key_file: "/home/rose/.ssh/paire_cle_mn_aws.pem"
     grafana:
-      ansible_host: "52.47.208.201"
+      ansible_host: "13.38.88.234"
       ansible_user: ubuntu
-
+      ansible_ssh_private_key_file: "/home/rose/.ssh/paire_cle_mn_aws.pem"

@@ -1,41 +1,34 @@
-// importArticles.js
-//const importerArticles = () => {
-    // logique d'importation des articles
-//};
+const fetch = require('node-fetch');
+const Article = require('./models/articles');
 
-//module.exports = importerArticles;
+module.exports = async function importArticles() {
+  const KEY = process.env.NEW_API_KEY || process.env.NEWS_API_KEY;
+  if (!KEY) { console.warn('importArticles: no NEWS_API_KEY'); return; }
 
-//const url = "https://newsapi.org/v2/everything?domains=wsj.com"
+  const r = await fetch(`https://newsapi.org/v2/top-headlines?sources=the-verge&apiKey=${KEY}`);
+  const data = await r.json();
+  const items = Array.isArray(data.articles) ? data.articles : [];
+  if (!items.length) { console.warn('importArticles: empty feed'); return; }
 
+  const docs = items.map(a => ({
+    title: a.title || 'Sans titre',
+    author: (a.author || 'Unknown').trim(),
+    description: a.description || '',
+    url: a.url || null,
+    urlToImage: a.urlToImage || 'https://picsum.photos/seed/noimg/800/450',
+    publishedAt: a.publishedAt ? new Date(a.publishedAt) : new Date(0),
+    content: a.content || '',
+  })).filter(d => d.url);
 
+  // upsert idempotent par URL
+  const ops = docs.map(d => ({
+    updateOne: { filter: { url: d.url }, update: { $setOnInsert: d }, upsert: true }
+  }));
 
+  await Article.bulkWrite(ops, { ordered: false });
 
+  // s’assurer que l’index existe bien
+  await Article.collection.createIndex({ url: 1 }, { unique: true, sparse: true });
 
-const fetch = require('node-fetch'); // Assurez-vous que node-fetch est installé
-const mongoose = require('mongoose'); // Si vous utilisez Mongoose pour interagir avec MongoDB
-const Article = require('./models/articles.js'); // Remplacez par le chemin de votre modèle d'article
-
-const importerArticles = async () => {
-    const url = "https://newsapi.org/v2/everything?domains=wsj.com&apiKey=" + process.env.NEW_API_KEY;
-
-    try {
-        const response = await fetch(url);
-        if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-        }
-
-        const data = await response.json();
-        
-        // Assurez-vous que votre réponse contient des articles
-        if (data.articles && data.articles.length > 0) {
-            await Article.insertMany(data.articles); // Remplacez par le modèle approprié
-            console.log('Articles importés avec succès.');
-        } else {
-            console.log('Aucun article trouvé.');
-        }
-    } catch (error) {
-        console.error('Erreur lors de l\'importation des articles:', error);
-    }
+  console.log(`importArticles: upserted ${ops.length} (idempotent)`);
 };
-
-module.exports = importerArticles;

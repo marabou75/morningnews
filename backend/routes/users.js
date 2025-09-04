@@ -1,63 +1,83 @@
-var express = require('express');
-var router = express.Router();
-
-require('../models/connection');
-const User = require('../models/users');
-const { checkBody } = require('../modules/checkBody');
+// backend/routes/users.js
+const express = require('express');
+const router = express.Router();
 const uid2 = require('uid2');
-const bcrypt = require('bcrypt');
+const bcrypt = require('bcryptjs');        // ← bcryptjs, plus simple à shipper
+const User = require('../models/users');
 
-router.post('/signup', (req, res) => {
-  if (!checkBody(req.body, ['username', 'password'])) {
-    res.json({ result: false, error: 'Missing or empty fields' });
-    return;
-  }
-  
-  // Check if the user has not already been registered
-  User.findOne({ username: req.body.username }).then(data => {
-    if (data === null) {
-      const hash = bcrypt.hashSync(req.body.password, 10);
-  
-      const newUser = new User({
-        username: req.body.username,
-        password: hash,
-        token: uid2(32),
-        canBookmark: true,
-      });
-  
-      newUser.save().then(newDoc => {
-        res.json({ result: true, token: newDoc.token });
-      });
-    } else {
-      // User already exists in database
-      res.json({ result: false, error: 'User already exists' });
-    }
-  });
-  });
-  
-  router.post('/signin', (req, res) => {
-    if (!checkBody(req.body, ['username', 'password'])) {
-    res.json({ result: false, error: 'Missing or empty fields' });
-    return;
-  }
+// POST /api/users/signup
+router.post('/signup', async (req, res) => {
+  try {
+    let { username, email, password } = req.body || {};
+    email = (email || '').trim().toLowerCase();
+    username = (username || email || '').trim();
 
-  User.findOne({ username: req.body.username }).then(data => {
-    if (bcrypt.compareSync(req.body.password, data.password)) {
-      res.json({ result: true, token: data.token });
-    } else {
-      res.json({ result: false, error: 'User not found or wrong password' });
+    if (!email || !password) {
+      return res.status(200).json({ result: false, error: 'Missing or empty fields' });
     }
-  });
+
+    const exists = await User.findOne({ $or: [{ email }, { username }] });
+    if (exists) {
+      return res.status(200).json({ result: false, error: 'User already exists' });
+    }
+
+    const hash = await bcrypt.hash(password, 10);
+    const token = uid2(32);
+    const user = await User.create({
+      username,
+      email,
+      password: hash,
+      token,
+      canBookmark: true,
+    });
+
+    return res.json({
+      result: true,
+      token: user.token,
+      user: { id: user._id, username: user.username, email: user.email },
+    });
+  } catch (e) {
+    console.error('signup failed', e);
+    return res.status(500).json({ result: false, error: 'server_error' });
+  }
 });
 
-router.get('/canBookmark/:token', (req, res) => {
-  User.findOne({ token: req.params.token }).then(data => {
-    if (data) {
-      res.json({ result: true, canBookmark: data.canBookmark });
-    } else {
-      res.json({ result: false, error: 'User not found' });
+// POST /api/users/signin
+router.post('/signin', async (req, res) => {
+  try {
+    const { email, password } = req.body || {};
+    const mail = (email || '').trim().toLowerCase();
+    if (!mail || !password) {
+      return res.status(200).json({ result: false, error: 'Missing or empty fields' });
     }
-  });
+
+    const user = await User.findOne({ email: mail });
+    if (!user) return res.status(200).json({ result: false, error: 'Invalid credentials' });
+
+    const ok = await bcrypt.compare(password, user.password);
+    if (!ok) return res.status(200).json({ result: false, error: 'Invalid credentials' });
+
+    return res.json({
+      result: true,
+      token: user.token,
+      user: { id: user._id, username: user.username, email: user.email },
+    });
+  } catch (e) {
+    console.error('signin failed', e);
+    return res.status(500).json({ result: false, error: 'server_error' });
+  }
+});
+
+// (facultatif) statut favori
+router.get('/canBookmark/:token', async (req, res) => {
+  try {
+    const data = await User.findOne({ token: req.params.token });
+    if (!data) return res.json({ result: false, error: 'User not found' });
+    return res.json({ result: true, canBookmark: data.canBookmark });
+  } catch (e) {
+    console.error('canBookmark failed', e);
+    return res.status(500).json({ result: false, error: 'server_error' });
+  }
 });
 
 module.exports = router;
